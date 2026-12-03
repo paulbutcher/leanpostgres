@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+Fix: reading a cell outside the result raises an error instead of crashing.
+
 ## [0.9.0] - 2026-11-24
 
 Breaking: requires Lean 4.36.0; update to lean-json 0.4.0.

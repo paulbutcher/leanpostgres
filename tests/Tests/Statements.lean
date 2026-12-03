@@ -63,6 +63,29 @@ def testStatementLifecycle (conn : Conn) : TestM Unit :=
 
     recordSuccess "UPDATE/DELETE executed without error"
 
+/--
+Reading a cell outside the result is an error, not a crash, and not a `Postgres.Error`; nor does
+`columnIsNull` report such a cell as `NULL`.
+-/
+def testOutOfRangeCell (conn : Conn) : TestM Unit :=
+  withHeader "=== Testing out-of-range cell reads ===" <| guardTest do
+    let select ← prepare conn "SELECT 1::text, NULL::text"
+    unless ← select.step do
+      throw <| IO.userError "expected a row"
+    let expectUsageError {α : Type} (what : String) (act : IO α) : IO Unit := do
+      let rejected ← try discard act; pure false
+        catch e => pure (Error.ofIOError? e).isNone
+      unless rejected do
+        throw <| IO.userError s!"{what} should have raised a non-Postgres error"
+    for column in [2, -1] do
+      expectUsageError s!"columnText {column}" (select.columnText column)
+      expectUsageError s!"columnIsNull {column}" (select.columnIsNull column)
+    if ← select.step then
+      throw <| IO.userError "expected a single row"
+    expectUsageError "columnText after the last row" (select.columnText 0)
+    expectUsageError "columnIsNull after the last row" (select.columnIsNull 1)
+    recordSuccess "out-of-range cells raised errors"
+
 /-- `execScript` runs several `;`-separated statements in one call, including ones that produce
 result rows (which are discarded), and later statements see earlier ones' effects. -/
 def testExecScriptMultiStatement (conn : Conn) : TestM Unit :=

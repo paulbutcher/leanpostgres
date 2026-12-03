@@ -210,8 +210,13 @@ LEAN_EXPORT int32_t leanpostgres_nfields(b_lean_obj_arg result) {
     return (int32_t)PQnfields((const PGresult *)lean_get_external_data(result));
 }
 
+// Bounds are checked in Lean first; this turns a missed check into an error rather than a crash.
+// Not built with `leanpostgres_mk_error`, because it is not a Postgres error.
 LEAN_EXPORT lean_object *leanpostgres_getvalue(b_lean_obj_arg result, int32_t row, int32_t col) {
     const char *value = PQgetvalue((const PGresult *)lean_get_external_data(result), (int)row, (int)col);
+    if (value == NULL) {
+        return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("row or column out of range")));
+    }
     return lean_io_result_mk_ok(lean_mk_string(value));
 }
 

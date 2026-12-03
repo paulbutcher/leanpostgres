@@ -156,14 +156,25 @@ private def currentRow (stmt : Stmt) : IO (FFI.Result × Int32) := do
   | some rc => return rc
   | none => throw <| IO.userError "no current row: call `step` (and check that it returned `true`) first"
 
+-- libpq answers an out-of-range cell with a null pointer from `PQgetvalue` and "is NULL" from
+-- `PQgetisnull`, so both must be checked here rather than left to it.
+private def currentCell (stmt : Stmt) (column : Int32) : IO (FFI.Result × Int32) := do
+  let (result, cursor) ← stmt.currentRow
+  unless cursor < FFI.ntuples result do
+    throw <| IO.userError "no current row: `step` returned `false`"
+  let columns := FFI.nfields result
+  unless 0 ≤ column && column < columns do
+    throw <| IO.userError s!"column index {column} out of range (result has {columns} columns)"
+  return (result, cursor)
+
 /-- Extracts the text of the (0-indexed) {name}`column` from the current row. -/
 def columnText (stmt : Stmt) (column : Int32) : IO String := do
-  let (result, cursor) ← stmt.currentRow
+  let (result, cursor) ← stmt.currentCell column
   FFI.getvalue result cursor column
 
 /-- Whether the (0-indexed) {name}`column` is {lit}`NULL` in the current row. -/
 def columnIsNull (stmt : Stmt) (column : Int32) : IO Bool := do
-  let (result, cursor) ← stmt.currentRow
+  let (result, cursor) ← stmt.currentCell column
   return FFI.getisnull result cursor column
 
 private def currentResult (stmt : Stmt) : IO FFI.Result := Prod.fst <$> stmt.currentRow
