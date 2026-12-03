@@ -115,3 +115,39 @@ def testConnIsLiveNoticesCloseInOneCall : TestM Unit :=
       throw <| IO.userError
         "a single check reported a closed connection as live, so it looked only once"
     recordSuccess "a single liveness check noticed a closed connection"
+
+/--
+A statement on a connection whose backend has gone fails with SQLSTATE `08006` and libpq's
+message. Once `Conn.isLive` has seen the close, libpq refuses to send at all, which is the case
+that otherwise reports neither a code nor a message.
+-/
+def testLostConnectionSqlstate : TestM Unit :=
+  withHeader "=== Testing a lost connection reports SQLSTATE 08006 ===" <| guardTest do
+    let victim ← «open» ""
+    let observer ← «open» ""
+    terminateBackend observer (← backendPid victim)
+    unless ← waitUntilNotLive victim 200 do
+      throw <| IO.userError "a terminated backend was never reported by Conn.isLive"
+    let caught ← try (← prepare victim "SELECT 1").exec; pure none
+      catch e => pure (Error.ofIOError? e)
+    let some err := caught
+      | throw <| IO.userError "expected a Postgres.Error from a lost connection"
+    if err.sqlstate != "08006" || err.message.isEmpty then
+      throw <| IO.userError s!"expected SQLSTATE 08006 with a message, got: {err}"
+    recordSuccess s!"lost connection reported: {err}"
+
+/-- The client encoding is UTF-8 even when the connection string asks for another, and stays so
+across `RESET ALL`. -/
+def testClientEncodingForcedToUtf8 : TestM Unit :=
+  withHeader "=== Testing client encoding is forced to UTF-8 ===" <| guardTest do
+    let conn ← «open» "client_encoding=LATIN1"
+    let encoding : IO String := do
+      let stmt ← prepare conn "SHOW client_encoding"
+      discard stmt.step
+      stmt.columnText 0
+    if (← encoding) != "UTF8" then
+      throw <| IO.userError s!"expected UTF8, got {← encoding}"
+    execScript conn "RESET ALL"
+    if (← encoding) != "UTF8" then
+      throw <| IO.userError s!"expected UTF8 after RESET ALL, got {← encoding}"
+    recordSuccess "client encoding is UTF8, and survives RESET ALL"

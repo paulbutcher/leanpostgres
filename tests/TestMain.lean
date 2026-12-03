@@ -32,6 +32,8 @@ def runTests (report : String → IO Unit := IO.println) (verbose : Bool := fals
     testConnIsLiveOnHealthyConnection
     testConnIsLiveDetectsTerminatedBackend
     testConnIsLiveNoticesCloseInOneCall
+    testLostConnectionSqlstate
+    testClientEncodingForcedToUtf8
     testStatementLifecycle conn
     testEveryParameterIndexBinds conn
     testOutOfRangeCell conn

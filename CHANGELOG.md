@@ -4,6 +4,8 @@
 
 - Fix: reading a cell outside the result raises an error instead of crashing.
 - Fix: text containing U+0000 raises SQLSTATE `22021` instead of reaching Postgres truncated.
+- Fix: a lost connection raises SQLSTATE `08006` with libpq's message, where it had neither.
+- Fix: the client encoding is always UTF-8, overriding the connection string and the database's encoding.
 
 ## [0.9.0] - 2026-11-24
 

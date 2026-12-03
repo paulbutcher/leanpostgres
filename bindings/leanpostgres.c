@@ -37,49 +37,41 @@ LEAN_EXPORT lean_object *leanpostgres_initialize() {
     return lean_io_result_mk_ok(lean_box(0));
 }
 
-// Writes `name` into `out` (which must hold 3 * strlen(name) + 1 bytes) with the bytes that would
-// end or split the bracketed prefix `Error.ofIOError?` reads, `%`, `;`, `]` and anything up to space,
-// percent-encoded. Postgres allows any of them in a quoted identifier. They are all ASCII, so the
-// bytes of any other character are copied as they are, and `Error.encodeField`, which works on
-// characters, agrees.
-static void leanpostgres_encode_field(const char *name, char *out) {
-    static const char hex[] = "0123456789ABCDEF";
-    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
-        if (*p == '%' || *p == ';' || *p == ']' || *p <= ' ') {
-            *out++ = '%';
-            *out++ = hex[*p >> 4];
-            *out++ = hex[*p & 15];
-        } else {
-            *out++ = (char)*p;
-        }
+// Returns `Except.error` of a `Postgres.Error`, whose fields are set in the order the structure
+// declares them. Formatting it as an `IO.Error` is left to Lean, so the encoding
+// `Error.ofIOError?` reverses has a single implementation.
+static lean_object *leanpostgres_mk_error(const char *sqlstate, const char *constraint, const char *message) {
+    lean_object *constraint_obj = lean_box(0);
+    if (constraint != NULL && constraint[0] != '\0') {
+        constraint_obj = lean_alloc_ctor(1, 1, 0);
+        lean_ctor_set(constraint_obj, 0, lean_mk_string(constraint));
     }
-    *out = '\0';
+    lean_object *error = lean_alloc_ctor(0, 3, 0);
+    lean_ctor_set(error, 0, lean_mk_string(sqlstate != NULL ? sqlstate : ""));
+    lean_ctor_set(error, 1, lean_mk_string(message != NULL ? message : ""));
+    lean_ctor_set(error, 2, constraint_obj);
+    lean_object *except = lean_alloc_ctor(0, 1, 0);
+    lean_ctor_set(except, 0, error);
+    return lean_io_result_mk_ok(except);
 }
 
-// Builds an `IO.Error.userError` whose message is `Postgres.Error.toString`'s format
-// (`"[sqlstate] message"`, or `"[sqlstate;constraint=name] message"` when the server names the
-// constraint a statement violated), so `Postgres.Error.ofIOError?` can recover it on the Lean side.
-// `sqlstate` is empty for connection-level failures, which precede any result to read one from.
-static lean_object *leanpostgres_mk_error(const char *sqlstate, const char *constraint, const char *message) {
-    if (sqlstate == NULL) sqlstate = "";
-    if (message == NULL) message = "";
-    char *fields = NULL;
-    if (constraint != NULL && constraint[0] != '\0') {
-        char *encoded = malloc(strlen(constraint) * 3 + 1);
-        leanpostgres_encode_field(constraint, encoded);
-        size_t len = strlen(encoded) + sizeof(";constraint=");
-        fields = malloc(len);
-        snprintf(fields, len, ";constraint=%s", encoded);
-        free(encoded);
-    }
-    const char *extra = fields == NULL ? "" : fields;
-    int needed = snprintf(NULL, 0, "[%s%s] %s", sqlstate, extra, message);
-    char *buf = malloc((size_t)needed + 1);
-    snprintf(buf, (size_t)needed + 1, "[%s%s] %s", sqlstate, extra, message);
-    free(fields);
-    lean_object *msg_obj = lean_mk_string(buf);
-    free(buf);
-    return lean_io_result_mk_error(lean_mk_io_user_error(msg_obj));
+static lean_object *leanpostgres_mk_ok(lean_object *value) {
+    lean_object *except = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(except, 0, value);
+    return lean_io_result_mk_ok(except);
+}
+
+// Consumes `result`, which is NULL when libpq could not send the command at all. libpq has no
+// SQLSTATE for a connection that has gone, so `08006` (connection_failure) stands in for one.
+static lean_object *leanpostgres_result_error(PGconn *conn, PGresult *result) {
+    const char *sqlstate = result != NULL ? PQresultErrorField(result, PG_DIAG_SQLSTATE) : NULL;
+    const char *constraint = result != NULL ? PQresultErrorField(result, PG_DIAG_CONSTRAINT_NAME) : NULL;
+    const char *message = result != NULL ? PQresultErrorMessage(result) : "";
+    if (message[0] == '\0') message = PQerrorMessage(conn);
+    if ((sqlstate == NULL || sqlstate[0] == '\0') && PQstatus(conn) == CONNECTION_BAD) sqlstate = "08006";
+    lean_object *err = leanpostgres_mk_error(sqlstate, constraint, message);
+    PQclear(result);
+    return err;
 }
 
 // libpq reads text up to the first NUL, so a Lean string containing one would arrive truncated.
@@ -99,15 +91,19 @@ LEAN_EXPORT lean_object *leanpostgres_open(lean_object *conninfo) {
         lean_dec(conninfo);
         return leanpostgres_nul_error("connection string");
     }
-    const char *conninfo_str = lean_string_cstr(conninfo);
-    PGconn *conn = PQconnectdb(conninfo_str);
+    // `conninfo` is expanded in place of `dbname`, and a keyword after it overrides whatever it set,
+    // so the encoding is UTF-8, which Lean strings are, whatever the caller or database asks for.
+    // Sent at startup, it is the session default, which `RESET ALL` returns to.
+    const char *keywords[] = {"dbname", "client_encoding", NULL};
+    const char *values[] = {lean_string_cstr(conninfo), "UTF8", NULL};
+    PGconn *conn = PQconnectdbParams(keywords, values, 1);
     lean_dec(conninfo);
     if (PQstatus(conn) != CONNECTION_OK) {
         lean_object *err = leanpostgres_mk_error("", NULL, PQerrorMessage(conn));
         PQfinish(conn);
         return err;
     }
-    return lean_io_result_mk_ok(lean_alloc_external(g_pg_conn_class, conn));
+    return leanpostgres_mk_ok(lean_alloc_external(g_pg_conn_class, conn));
 }
 
 static void pg_discard_notice(void *arg, const char *message) {
@@ -182,6 +178,11 @@ LEAN_EXPORT lean_object *leanpostgres_exec_params(b_lean_obj_arg conn_obj, lean_
     const char **values = NULL;
     if (nparams > 0) {
         values = malloc(sizeof(char *) * nparams);
+        if (values == NULL) {
+            lean_dec(sql);
+            lean_dec(params);
+            return leanpostgres_mk_error("53200", NULL, "out of memory");
+        }
         for (size_t i = 0; i < nparams; i++) {
             lean_object *opt = lean_array_get_core(params, i);
             values[i] = lean_is_scalar(opt) ? NULL : lean_string_cstr(lean_ctor_get(opt, 0));
@@ -195,15 +196,9 @@ LEAN_EXPORT lean_object *leanpostgres_exec_params(b_lean_obj_arg conn_obj, lean_
     lean_dec(params);
 
     ExecStatusType status = PQresultStatus(result);
-    if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) {
-        char *sqlstate = PQresultErrorField(result, PG_DIAG_SQLSTATE);
-        char *constraint = PQresultErrorField(result, PG_DIAG_CONSTRAINT_NAME);
-        lean_object *err = leanpostgres_mk_error(sqlstate, constraint, PQresultErrorMessage(result));
-        PQclear(result);
-        return err;
-    }
+    if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) return leanpostgres_result_error(conn, result);
 
-    return lean_io_result_mk_ok(lean_alloc_external(g_pg_result_class, result));
+    return leanpostgres_mk_ok(lean_alloc_external(g_pg_result_class, result));
 }
 
 // `conn` is borrowed; `sql` is consumed. Runs through `PQexec`'s simple query protocol, which
@@ -220,16 +215,10 @@ LEAN_EXPORT lean_object *leanpostgres_exec_script(b_lean_obj_arg conn_obj, lean_
     lean_dec(sql);
 
     ExecStatusType status = PQresultStatus(result);
-    if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) {
-        char *sqlstate = PQresultErrorField(result, PG_DIAG_SQLSTATE);
-        char *constraint = PQresultErrorField(result, PG_DIAG_CONSTRAINT_NAME);
-        lean_object *err = leanpostgres_mk_error(sqlstate, constraint, PQresultErrorMessage(result));
-        PQclear(result);
-        return err;
-    }
+    if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) return leanpostgres_result_error(conn, result);
 
     PQclear(result);
-    return lean_io_result_mk_ok(lean_box(0));
+    return leanpostgres_mk_ok(lean_box(0));
 }
 
 LEAN_EXPORT int32_t leanpostgres_ntuples(b_lean_obj_arg result) {

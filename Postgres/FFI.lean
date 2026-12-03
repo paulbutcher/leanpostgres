@@ -3,6 +3,8 @@ Copyright (c) 2026 Paul Butcher. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
+public import Postgres.Error
+
 namespace Postgres.FFI
 
 @[extern "leanpostgres_initialize"]
@@ -30,7 +32,7 @@ public instance : Repr Result where
   reprPrec _ _ := "#<PGresult *>"
 
 @[extern "leanpostgres_open"]
-opaque «open» : String → IO Conn
+opaque «open» : String → IO (Except Error Conn)
 
 /--
 Whether the connection is still usable, answered without sending anything to the server. Consumes
@@ -43,19 +45,19 @@ private opaque isLive : @&Conn → IO Bool
 /--
 Executes `sql` with the given parameters via `PQexecParams` (text format throughout; every
 element of `params` is either `none` for SQL `NULL` or `some` already-encoded text). Returns the
-buffered result set, or throws a `Postgres.Error`-shaped error if `PQresultStatus` isn't
+buffered result set, or the `Postgres.Error` if `PQresultStatus` isn't
 `PGRES_TUPLES_OK`/`PGRES_COMMAND_OK`.
 -/
 @[extern "leanpostgres_exec_params"]
-private opaque execParams : @&Conn → String → Array (Option String) → IO Result
+private opaque execParams : @&Conn → String → Array (Option String) → IO (Except Error Result)
 
 /--
 Executes `sql` via `PQexec`'s simple query protocol: no parameters, and any number of
-`;`-separated statements. Discards any result rows; throws a `Postgres.Error`-shaped error if
+`;`-separated statements. Discards any result rows; returns the `Postgres.Error` if
 the final `PQresultStatus` isn't `PGRES_TUPLES_OK`/`PGRES_COMMAND_OK`.
 -/
 @[extern "leanpostgres_exec_script"]
-private opaque execScript : @&Conn → String → IO Unit
+private opaque execScript : @&Conn → String → IO (Except Error Unit)
 
 /-- The number of rows in a buffered result set. -/
 @[extern "leanpostgres_ntuples"]

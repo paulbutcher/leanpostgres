@@ -22,13 +22,16 @@ structure Conn where
   connection : FFI.Conn
 deriving Repr
 
+private def orThrow : Except Error α → IO α
+  | .ok a => pure a
+  | .error e => throw <| IO.userError (toString e)
+
 -- libpq takes text as C strings, so it would silently truncate at a NUL. The SQLSTATE is the one
 -- the server gives for a NUL it is sent, so callers can treat it like any other bad input.
 private def rejectNul (what : String) (s : String) : IO Unit :=
-  if s.contains '\x00' then
-    throw <| IO.userError <| toString
-      ({ sqlstate := "22021", message := s!"{what} contains U+0000, which Postgres text cannot hold" } : Error)
-  else pure ()
+  orThrow <| if s.contains '\x00' then
+    .error { sqlstate := "22021", message := s!"{what} contains U+0000, which Postgres text cannot hold" }
+  else .ok ()
 
 /--
 Opens a connection to Postgres.
@@ -38,16 +41,16 @@ Opens a connection to Postgres.
 {lit}`"postgresql://user:pass@host:5432/dbname?sslmode=require"`); libpq parses it directly, so
 no bespoke parsing happens here. An empty string tells libpq to use its own defaults, which fall
 back to the standard {lit}`PG*` environment variables ({lit}`PGHOST`, {lit}`PGUSER`,
-{lit}`PGDATABASE`, etc.).
+{lit}`PGDATABASE`, etc.). The client encoding is always UTF-8, overriding any
+{lit}`client_encoding` given here or in {lit}`PGCLIENTENCODING`, since Lean strings are UTF-8.
 
 On failure, throws an {name (full := IO.Error)}`IO.Error` carrying a {name}`Postgres.Error`
-(recoverable via {name}`Postgres.Error.ofIOError?`) built from libpq's connection error message.
-Connection-level failures have no SQLSTATE, so {name}`Postgres.Error.sqlstate` is empty in this
-case; a real SQLSTATE only shows up once a connection exists and a statement is executed on it.
+(recoverable via {name}`Postgres.Error.ofIOError?`) built from libpq's connection error message,
+with an empty {name}`Postgres.Error.sqlstate`.
 -/
 def «open» (conninfo : String) : IO Conn := do
   rejectNul "connection string" conninfo
-  let connection ← FFI.«open» conninfo
+  let connection ← orThrow (← FFI.«open» conninfo)
   return { conninfo, connection }
 
 /--
@@ -154,7 +157,7 @@ def step (stmt : Stmt) : IO Bool := do
   match ← stmt.execRef.get with
   | none =>
     let params ← stmt.paramsRef.get
-    let result ← FFI.execParams stmt.conn.connection stmt.sql params
+    let result ← orThrow (← FFI.execParams stmt.conn.connection stmt.sql params)
     stmt.execRef.set (some (result, 0))
     return FFI.ntuples result > 0
   | some (result, cursor) =>
@@ -315,7 +318,7 @@ A script containing its own transaction-control statements manages its own bound
 -/
 def execScript (db : Conn) (sql : String) : IO Unit := do
   rejectNul "SQL text" sql
-  FFI.execScript db.connection sql
+  orThrow (← FFI.execScript db.connection sql)
 
 /-- Transaction isolation levels. -/
 inductive IsolationLevel where

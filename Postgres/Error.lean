@@ -15,10 +15,12 @@ public section
 A Postgres error: the five-character SQLSTATE code alongside a human-readable message, and, for a
 constraint violation, the name of the constraint.
 
-{name (full := Error.sqlstate)}`sqlstate` is empty for failures that occur before a connection
-exists (e.g. a refused TCP connection), since libpq has no result object to read a SQLSTATE from
-at that point. Once a connection is open, errors from executed statements carry a real SQLSTATE.
+{name (full := Error.sqlstate)}`sqlstate` is empty when opening a connection fails, since libpq has
+no result to read a SQLSTATE from. Some codes are raised by this library for failures the server
+never reports: {lit}`08006` for a lost connection, {lit}`22021` for text containing U+0000, and
+{lit}`53200` for running out of memory.
 -/
+-- The bindings construct this directly, so its fields' order and types are part of the FFI.
 structure Error where
   /-- The five-character SQLSTATE code, or the empty string when none is available. -/
   sqlstate : String
@@ -67,8 +69,7 @@ private def decodeChars : List Char → Option (List Char)
       | _ => none
     else (c :: ·) <$> decodeChars cs
 
-/-- {lean}`s` with the characters that would end or split the bracketed prefix percent-encoded, as
-the bindings do. -/
+/-- {lean}`s` with the characters that would end or split the bracketed prefix percent-encoded. -/
 private def encodeField (s : String) : String := String.ofList (encodeChars s.toList)
 
 /-- Undoes {name}`encodeField`. -/
