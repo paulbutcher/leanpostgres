@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.10.0] - 2026-12-03
 
 - Fix: reading a cell outside the result raises an error instead of crashing.
 - Fix: text containing U+0000 raises SQLSTATE `22021` instead of reaching Postgres truncated.

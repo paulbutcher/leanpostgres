@@ -6,7 +6,7 @@ import Lake
 open Lake DSL System
 
 package leanpostgres where
-  version := v!"0.9.0"
+  version := v!"0.10.0"
   license := "Apache-2.0"
   leanOptions := #[⟨`experimental.module, true⟩]
   builtinLint := true
