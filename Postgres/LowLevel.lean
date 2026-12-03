@@ -22,6 +22,14 @@ structure Conn where
   connection : FFI.Conn
 deriving Repr
 
+-- libpq takes text as C strings, so it would silently truncate at a NUL. The SQLSTATE is the one
+-- the server gives for a NUL it is sent, so callers can treat it like any other bad input.
+private def rejectNul (what : String) (s : String) : IO Unit :=
+  if s.contains '\x00' then
+    throw <| IO.userError <| toString
+      ({ sqlstate := "22021", message := s!"{what} contains U+0000, which Postgres text cannot hold" } : Error)
+  else pure ()
+
 /--
 Opens a connection to Postgres.
 
@@ -38,6 +46,7 @@ Connection-level failures have no SQLSTATE, so {name}`Postgres.Error.sqlstate` i
 case; a real SQLSTATE only shows up once a connection exists and a statement is executed on it.
 -/
 def «open» (conninfo : String) : IO Conn := do
+  rejectNul "connection string" conninfo
   let connection ← FFI.«open» conninfo
   return { conninfo, connection }
 
@@ -106,6 +115,7 @@ is found by scanning {name}`sql` for {lit}`$1..$N` placeholders; every parameter
 {lit}`NULL` until bound with {lit}`bindText`/{lit}`bindNull`.
 -/
 def prepare (db : Conn) (sql : String) : IO Stmt := do
+  rejectNul "SQL text" sql
   let paramCount := scanParamCount sql
   let paramsRef ← IO.mkRef (Array.replicate paramCount none)
   let execRef ← IO.mkRef none
@@ -117,9 +127,13 @@ private def checkIndex (stmt : Stmt) (index : Int32) : IO Unit :=
   unless 1 ≤ index && index.toNatClampNeg ≤ stmt.paramCount do
     throw <| IO.userError s!"parameter index {index} out of range (statement has {stmt.paramCount} parameters)"
 
-/-- Binds a string to the host parameter at (1-based) {name}`index`. -/
+/--
+Binds a string to the host parameter at (1-based) {name}`index`. A string containing U+0000 is
+rejected with SQLSTATE {lit}`22021`, as Postgres text cannot hold it.
+-/
 def bindText (stmt : Stmt) (index : Int32) (value : String) : IO Unit := do
   stmt.checkIndex index
+  rejectNul s!"parameter {index}" value
   stmt.paramsRef.modify (·.setIfInBounds (index.toNatClampNeg - 1) (some value))
 
 /-- Binds {lit}`NULL` to the host parameter at (1-based) {name}`index`. -/
@@ -299,7 +313,8 @@ so it applies all-or-nothing: a failure anywhere throws the usual
 {name}`Postgres.Error`-carrying {name (full := IO.Error)}`IO.Error` and leaves nothing applied.
 A script containing its own transaction-control statements manages its own boundaries instead.
 -/
-def execScript (db : Conn) (sql : String) : IO Unit :=
+def execScript (db : Conn) (sql : String) : IO Unit := do
+  rejectNul "SQL text" sql
   FFI.execScript db.connection sql
 
 /-- Transaction isolation levels. -/

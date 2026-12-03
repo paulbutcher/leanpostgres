@@ -86,6 +86,22 @@ def testOutOfRangeCell (conn : Conn) : TestM Unit :=
     expectUsageError "columnIsNull after the last row" (select.columnIsNull 1)
     recordSuccess "out-of-range cells raised errors"
 
+/-- Text containing U+0000 is rejected with SQLSTATE `22021` wherever it would reach libpq, rather
+than being truncated at the NUL. -/
+def testNulRejected (conn : Conn) : TestM Unit :=
+  withHeader "=== Testing U+0000 rejection ===" <| guardTest do
+    let expect22021 {α : Type} (what : String) (act : IO α) : IO Unit := do
+      let sqlstate ← try discard act; pure none
+        catch e => pure ((Error.ofIOError? e).map (·.sqlstate))
+      unless sqlstate == some "22021" do
+        throw <| IO.userError s!"{what}: expected SQLSTATE 22021, got {sqlstate}"
+    let select ← prepare conn "SELECT $1::text"
+    expect22021 "parameter" (select.bindText 1 "kept\x00cut")
+    expect22021 "prepare" (prepare conn "SELECT 'kept\x00cut'")
+    expect22021 "execScript" (execScript conn "SELECT 'kept\x00cut'")
+    expect22021 "open" («open» "dbname=kept\x00cut")
+    recordSuccess "U+0000 rejected with SQLSTATE 22021"
+
 /-- `execScript` runs several `;`-separated statements in one call, including ones that produce
 result rows (which are discarded), and later statements see earlier ones' effects. -/
 def testExecScriptMultiStatement (conn : Conn) : TestM Unit :=

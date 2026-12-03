@@ -35,6 +35,7 @@ def runTests (report : String → IO Unit := IO.println) (verbose : Bool := fals
     testStatementLifecycle conn
     testEveryParameterIndexBinds conn
     testOutOfRangeCell conn
+    testNulRejected conn
     testExecScriptMultiStatement conn
     testExecScriptImplicitTransaction conn
     testMalformedStatementError conn

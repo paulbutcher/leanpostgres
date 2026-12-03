@@ -82,7 +82,23 @@ static lean_object *leanpostgres_mk_error(const char *sqlstate, const char *cons
     return lean_io_result_mk_error(lean_mk_io_user_error(msg_obj));
 }
 
+// libpq reads text up to the first NUL, so a Lean string containing one would arrive truncated.
+// The Lean callers reject these first; this keeps a missed check from truncating silently.
+static int leanpostgres_has_nul(b_lean_obj_arg s) {
+    return strlen(lean_string_cstr(s)) != lean_string_size(s) - 1;
+}
+
+static lean_object *leanpostgres_nul_error(const char *what) {
+    char message[96];
+    snprintf(message, sizeof(message), "%s contains U+0000, which Postgres text cannot hold", what);
+    return leanpostgres_mk_error("22021", NULL, message);
+}
+
 LEAN_EXPORT lean_object *leanpostgres_open(lean_object *conninfo) {
+    if (leanpostgres_has_nul(conninfo)) {
+        lean_dec(conninfo);
+        return leanpostgres_nul_error("connection string");
+    }
     const char *conninfo_str = lean_string_cstr(conninfo);
     PGconn *conn = PQconnectdb(conninfo_str);
     lean_dec(conninfo);
@@ -150,9 +166,19 @@ LEAN_EXPORT lean_object *leanpostgres_is_live(b_lean_obj_arg conn_obj) {
 // per the design's text-only wire format.
 LEAN_EXPORT lean_object *leanpostgres_exec_params(b_lean_obj_arg conn_obj, lean_object *sql, lean_object *params) {
     PGconn *conn = (PGconn *)lean_get_external_data(conn_obj);
-    const char *sql_str = lean_string_cstr(sql);
-
     size_t nparams = lean_array_size(params);
+    const char *nul_in = leanpostgres_has_nul(sql) ? "SQL text" : NULL;
+    for (size_t i = 0; nul_in == NULL && i < nparams; i++) {
+        lean_object *opt = lean_array_get_core(params, i);
+        if (!lean_is_scalar(opt) && leanpostgres_has_nul(lean_ctor_get(opt, 0))) nul_in = "a parameter";
+    }
+    if (nul_in != NULL) {
+        lean_dec(sql);
+        lean_dec(params);
+        return leanpostgres_nul_error(nul_in);
+    }
+
+    const char *sql_str = lean_string_cstr(sql);
     const char **values = NULL;
     if (nparams > 0) {
         values = malloc(sizeof(char *) * nparams);
@@ -186,6 +212,10 @@ LEAN_EXPORT lean_object *leanpostgres_exec_params(b_lean_obj_arg conn_obj, lean_
 // script.
 LEAN_EXPORT lean_object *leanpostgres_exec_script(b_lean_obj_arg conn_obj, lean_object *sql) {
     PGconn *conn = (PGconn *)lean_get_external_data(conn_obj);
+    if (leanpostgres_has_nul(sql)) {
+        lean_dec(sql);
+        return leanpostgres_nul_error("SQL text");
+    }
     PGresult *result = PQexec(conn, lean_string_cstr(sql));
     lean_dec(sql);
 
